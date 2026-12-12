@@ -938,7 +938,7 @@ struct SharedState {
 };
 
 extern SharedState gState;
-static const char* const MOOD_NAMES[7] = { "normal", "happy", "relaxed", "focus", "coding", "sleepy", "curious" };
+static const char* const MOOD_NAMES[6] = { "normal", "happy", "relaxed", "focus", "coding", "sleepy" };
 
 uint32_t shardNowEpoch();
 bool shardLocalTime(struct tm* out);
@@ -2061,7 +2061,7 @@ static void handleInfo() {
 static void handleMood(JsonDocument& doc) {
   const char* v = doc["v"] | "";
   int idx = -1;
-  for (int i = 0; i < 7; i++) if (strcmp(v, MOOD_NAMES[i]) == 0) idx = i;
+  for (int i = 0; i < 6; i++) if (strcmp(v, MOOD_NAMES[i]) == 0) idx = i;
   if (idx < 0) { sendErr("err", "mood"); return; }
   gState.mood = (uint8_t)idx;
   storageSetMood((uint8_t)idx);
@@ -2405,7 +2405,7 @@ static const EyeP EYE_T[6] = {
   { 30, 24, 56, 22, 0.42f,  0.0f, 0.00f, 0.50f, 1.0f,  8,  3 },   // relaxed
   { 30, 22, 54, 22, 0.10f,  8.0f, 0.00f, 0.25f, 0.0f,  9,  0 },   // focus
   { 24, 20, 52, 23, 0.10f,  2.0f, 0.00f, 0.00f, 0.0f,  6,  0 },   // coding
-  { 26, 18, 54, 29, 0.06f, 10.0f, 0.00f, 0.30f, 0.0f, 12, -3 },   // viking
+  { 28, 24, 54, 24, 0.45f,  0.0f, 0.00f, 0.20f, 1.5f,  6,  1 },   // sleepy
 };
 static const EyeP EYE_SURPRISE = { 30, 32, 58, 20, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 5, 0 };
 static const uint16_t BL_LO[6] = { 2000, 2500, 3500, 5000, 1500, 3000 };
@@ -2417,96 +2417,23 @@ static uint32_t eNextLook = 0, eNextBlink = 0, eBlinkStart = 0, ePokeUntil = 0, 
 static bool eBlinking = false;
 static uint8_t eBlinkMask = 3;
 
-// ---------------------------------------------------------------- fete (0 somn, 1 curioasa, 2 muzica, 3 ceas)
-static void drawGirl(uint8_t kind, uint32_t now) {
-  static uint8_t last = 255;
-  static uint32_t since = 0;
-  if (kind != last) { last = kind; since = now; }
-  uint32_t age = now - since;
-  float w = sinf((float)now / (kind == 2 ? 240.0f : 900.0f));
-  int x = 60 + (kind == 1 ? (int)(w * 4) : (kind == 2 ? (int)(w * 3) : 0));
-  int y = 30 + (kind == 0 ? (int)(w * 3) + 2 : (int)(w * 1.5f));
-
-  display.clearDisplay();
-  display.drawCircle(x, y, 22, WHITE_);                               // cap
-  display.fillRect(x - 24, y - 24, 49, 13, BLACK_);
-  display.fillRoundRect(x - 23, y - 26, 47, 17, 8, WHITE_);           // par
-  display.fillTriangle(x + 4, y - 10, x + 23, y - 10, x + 23, y - 2, WHITE_);
-  for (int s = -1; s <= 1; s += 2) {                                  // suvite laterale
-    display.drawLine(x + s * 23, y - 16, x + s * 27, y + 26, WHITE_);
-    display.drawLine(x + s * 22, y - 12, x + s * 25, y + 26, WHITE_);
+static void drawMusicExtras(uint32_t now) {
+  display.drawRoundRect(9, 1, 110, 44, 22, WHITE_);                    // banda castilor
+  display.fillRect(9, 24, 110, 22, BLACK_);
+  display.fillRoundRect(3, 17, 13, 24, 5, WHITE_);
+  display.fillRoundRect(112, 17, 13, 24, 5, WHITE_);
+  for (int i = 0; i < 2; i++) {                                        // note care urca
+    int p = (int)((now / 35 + i * 50) % 100);
+    int x = (i ? 100 : 24) + (int)(sinf(p / 12.0f) * 3), y = 62 - p / 4;
+    display.fillCircle(x, y, 2, WHITE_);
+    display.drawFastVLine(x + 2, y - 8, 8, WHITE_);
+    display.drawFastHLine(x + 2, y - 8, 4, WHITE_);
   }
-  display.drawLine(x - 14, 63, x - 5, y + 23, WHITE_);                // umeri
-  display.drawLine(x + 14, 63, x + 5, y + 23, WHITE_);
-
-  bool yawn = kind == 0 && (now % 6000) > 4600;
-  for (int s = -1; s <= 1; s += 2) {
-    int ex = x + s * 9, ey = y + 1;
-    if (kind == 0) {                                                  // pleoape grele
-      int h = yawn ? 0 : (int)(2.5f + 2.5f * sinf((float)now / 700.0f));
-      if (h > 1) display.fillRoundRect(ex - 4, ey, 9, h, 1, WHITE_);
-      display.drawFastHLine(ex - 4, ey, 9, WHITE_);
-    } else if (kind == 2) {                                           // ochi inchisi, fericita
-      display.drawLine(ex - 4, ey + 2, ex, ey - 1, WHITE_);
-      display.drawLine(ex, ey - 1, ex + 4, ey + 2, WHITE_);
-    } else {
-      int r = kind == 1 ? (s > 0 ? 6 : 5) : 4;
-      int look = kind == 1 ? (int)(sinf((float)now / 600.0f) * 2.5f) : (age > 1500 ? 2 : 0);
-      display.fillCircle(ex, ey, r, WHITE_);
-      display.fillCircle(ex + look, ey + (kind == 3 ? 1 : 0), 2, BLACK_);
-    }
-  }
-  if (kind == 1) display.drawLine(x + 4, y - 7, x + 14, y - 9, BLACK_);  // spranceana ridicata
-  if (yawn) display.fillCircle(x, y + 13, 4, WHITE_);
-  else if (kind == 1) display.drawCircle(x, y + 13, 2, WHITE_);
-  else { display.drawLine(x - 4, y + 12, x, y + 14, WHITE_); display.drawLine(x, y + 14, x + 4, y + 12, WHITE_); }
-
-  display.setTextColor(WHITE_);
-  if (kind == 0) {                                                    // Z Z Z
-    for (int i = 0; i < 3; i++) {
-      int p = (int)((now / 40 + i * 33) % 100);
-      display.setTextSize(p > 60 ? 2 : 1);
-      display.setCursor(94 + p / 6, 48 - p / 2); display.print('z');
-    }
-  } else if (kind == 1) {                                             // semn de intrebare care sare
-    display.setTextSize(3);
-    display.setCursor(100, 8 + (int)(fabsf(sinf((float)now / 350.0f)) * -5.0f) + 5); display.print('?');
-  } else if (kind == 2) {                                             // casti + note
-    display.drawRoundRect(x - 27, y - 30, 55, 34, 16, WHITE_);
-    display.fillRoundRect(x - 30, y - 5, 8, 16, 3, WHITE_);
-    display.fillRoundRect(x + 23, y - 5, 8, 16, 3, WHITE_);
-    for (int i = 0; i < 3; i++) {
-      int p = (int)((now / 30 + i * 33) % 100);
-      int nx = (i == 1 ? 12 : 104 + i * 6) + (int)(sinf(p / 12.0f) * 4), ny = 56 - p / 2;
-      display.fillCircle(nx, ny, 2, WHITE_);
-      display.drawFastVLine(nx + 2, ny - 9, 9, WHITE_);
-      display.drawFastHLine(nx + 2, ny - 9, 4, WHITE_);
-    }
-  } else {                                                            // ceas de buzunar
-    float in = age < 900 ? age / 900.0f : 1.0f;
-    float open = age < 1400 ? 0 : (age < 2400 ? (age - 1400) / 1000.0f : 1.0f);
-    float out = age < 5800 ? 0 : (age - 5800) / 1200.0f; if (out > 1) out = 1;
-    in = in * in * (3 - 2 * in);
-    int cx = 104 - (int)(44 * out), cy = 80 - (int)(44 * in), r = (int)(15 * (1.0f - out));
-    if (r > 2) {
-      display.fillCircle(cx, cy, r, BLACK_);
-      display.drawCircle(cx, cy, r, WHITE_);
-      display.drawCircle(cx, cy - r - 2, 2, WHITE_);
-      float a = (float)(now % 60000) / 60000.0f * 6.2832f;
-      display.drawLine(cx, cy, cx + (int)(sinf(a) * (r - 3)), cy - (int)(cosf(a) * (r - 3)), WHITE_);
-      display.drawLine(cx, cy, cx + r / 2, cy, WHITE_);
-      int lw = (int)(r * (1.0f - open));                              // capacul se deschide
-      if (lw > 1) display.fillRoundRect(cx - r, cy - r, lw * 2, r * 2, lw < r ? lw : r, WHITE_);
-    }
-  }
-  if (age < 450)                                                      // tranzitie: jaluzele
-    for (int i = 0; i < 128; i += 16) display.fillRect(i, 0, 16 - (int)(age * 16 / 450), 64, BLACK_);
-  display.display();
 }
 
 static void onEyesButton(const BtnEvent& e) {
   if (e.id == BTN_NEXT) {                       // apasare scurta: urmatoarea stare
-    gState.mood = (uint8_t)((gState.mood + 1) % 7);
+    gState.mood = (uint8_t)((gState.mood + 1) % 6);
     storageSetMood(gState.mood);
     gState.pokeReq = 2;
   } else if (e.id == BTN_SEL) {                 // apasare lunga: meniu
@@ -2522,20 +2449,18 @@ static void drawEyes() {
   float dt = (eLastMs && now > eLastMs) ? (float)(now - eLastMs) : 25.0f;
   if (dt > 100.0f) dt = 100.0f;
   eLastMs = now;
-  uint8_t m = gState.mood > 6 ? 0 : gState.mood;
+  uint8_t m = gState.mood > 5 ? 0 : gState.mood;
 
   if (gState.pokeReq == 1) ePokeUntil = now + 1100;
   else if (gState.pokeReq == 2 && !eBlinking) { eBlinking = true; eBlinkStart = now; eBlinkMask = 3; }
   gState.pokeReq = 0;
   bool poke = (int32_t)(ePokeUntil - now) > 0;
 
-  if (!poke) {
-    bool music = gState.mediaValid && gState.mediaPlaying;
-    int kind = music ? 2 : (m >= 5 ? m - 5 : -1);
-    if (now % 17000UL > 10000UL) kind = 3;             // la 10 s: fata cu ceas, 7 s
-    if (kind >= 0) { drawGirl((uint8_t)kind, now); return; }
-  }
-  if (m > 4) m = 0;
+  bool music = !poke && bleIsConnected() && gState.mediaValid && gState.mediaPlaying;
+  static bool wasMusic = false;
+  if (music != wasMusic) { wasMusic = music; eBlinking = true; eBlinkStart = now; eBlinkMask = 3; }  // tranzitie
+  bool sleepy = !poke && !music && m == 5;
+  bool yawn = sleepy && (now % 6000UL) > 4600UL;
 
   // forma tinta + morphing fluid
   const EyeP& t = poke ? EYE_SURPRISE : EYE_T[m];
@@ -2587,8 +2512,10 @@ static void drawEyes() {
     for (int i = 0; i < 2; i++) if (eBlinkMask & (1 << i)) open[i] = o;
   }
 
+  if (sleepy) for (int i = 0; i < 2; i++) open[i] *= yawn ? 0.15f : 0.65f + 0.3f * sinf((float)now / 900.0f);
+
   int shake = poke ? (int)(sinf((float)now / 22.0f) * 3.0f * ((float)(int32_t)(ePokeUntil - now) / 1100.0f)) : 0;
-  float bob = eCur.bob * sinf((float)now / (m == 2 ? 700.0f : 420.0f));
+  float bob = music ? 3.0f * sinf((float)now / 240.0f) : eCur.bob * sinf((float)now / (m == 2 ? 700.0f : 420.0f));
 
   display.clearDisplay();
   for (int i = 0; i < 2; i++) {
@@ -2598,6 +2525,13 @@ static void drawEyes() {
     int cy = (int)(eCur.cy + eLy + bob);
     int x0 = cx - w / 2, y0 = cy - hh / 2;
     int r = hh / 2 < 10 ? hh / 2 : 10;
+    if (music) {                                                       // ochi inchisi, fericiti
+      for (int k = 0; k < 4; k++) {
+        display.drawLine(cx - 11, cy + 5 + k, cx, cy - 5 + k, WHITE_);
+        display.drawLine(cx, cy - 5 + k, cx + 11, cy + 5 + k, WHITE_);
+      }
+      continue;
+    }
     display.fillRoundRect(x0, y0, w, hh, r, WHITE_);
     int topH = (int)(eCur.top * hh);
     if (topH > 0) display.fillRect(x0 - 1, y0 - 1, w + 2, topH + 1, BLACK_);
@@ -2622,6 +2556,15 @@ static void drawEyes() {
   // gura
   bool talking = (int32_t)(gState.talkUntil - now) > 0;
   float moT = poke ? 10.0f : (talking ? 2.0f + 7.0f * fabsf(sinf((float)now / 85.0f) * sinf((float)now / 230.0f + 1.0f)) : 0.0f);
+  if (yawn) moT = 10.0f;
+  if (music) drawMusicExtras(now);
+  if (sleepy) {
+    display.setTextColor(WHITE_); display.setTextSize(1);
+    for (int i = 0; i < 3; i++) {
+      int p = (int)((now / 45 + i * 33) % 100);
+      display.setCursor(104 + p / 7, 40 - p * 2 / 5); display.print('z');
+    }
+  }
   eMo += (moT - eMo) * 0.5f;
   int mcx = 64 + (int)(eLx * 0.25f), mcy = 51, mw = (int)eCur.mw;
   if (mw < 2) mw = 2;
@@ -2988,7 +2931,7 @@ static void drawSettings() {
     if (idx == 0) snprintf(val, sizeof(val), "%d/4", storageBrightnessIdx() + 1);
     else if (idx == 1) strcpy(val, s_use24 ? "24h" : "12h");
     else if (idx == 4) strcpy(val, gState.aodStyle ? "Eyes" : "Clock");
-    else if (idx == 5) strlcpy(val, MOOD_NAMES[gState.mood > 6 ? 0 : gState.mood], sizeof(val));
+    else if (idx == 5) strlcpy(val, MOOD_NAMES[gState.mood > 5 ? 0 : gState.mood], sizeof(val));
     if (val[0]) textAt(SHARD_OLED_W - 4 - (int)strlen(val) * 6, y + 1, val, 1, col);
   }
   if (millis() < s_toastUntil) {
@@ -3091,7 +3034,7 @@ static void onButton(const BtnEvent& e) {
           gState.aodStyle = gState.aodStyle ? 0 : 1;
           storageSetAodStyle(gState.aodStyle);
         } else {
-          gState.mood = (uint8_t)((gState.mood + 1) % 7);
+          gState.mood = (uint8_t)((gState.mood + 1) % 6);
           storageSetMood(gState.mood);
         }
       }
@@ -3172,7 +3115,7 @@ void uiLoop() {
 
   switch (s_screen) {
     case S_AOD:
-      if (gState.aodStyle == 1) { drawEyes(); s_nextFrame = now + 20; }
+      if (gState.aodStyle == 1 || (bleIsConnected() && gState.mediaValid && gState.mediaPlaying)) { drawEyes(); s_nextFrame = now + 20; }
       else { drawAod(); s_nextFrame = now + 250; }
       break;
     case S_EYES: drawEyes(); s_nextFrame = now + 20; break;

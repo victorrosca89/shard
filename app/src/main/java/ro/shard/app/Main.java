@@ -1,7 +1,7 @@
 package ro.shard.app;
 import android.app.*; import android.bluetooth.*; import android.content.*; import android.content.pm.PackageManager;
-import android.media.AudioManager; import android.os.*; import android.text.InputType; import android.view.*; import android.widget.*;
-import com.google.zxing.integration.android.*; import org.json.JSONObject;
+import android.media.AudioManager; import android.graphics.Typeface; import android.graphics.drawable.GradientDrawable; import android.os.*; import android.text.InputType; import android.view.*; import android.widget.*;
+import com.google.mlkit.vision.barcode.common.Barcode; import com.google.mlkit.vision.codescanner.*; import org.json.JSONObject;
 import java.nio.charset.StandardCharsets; import java.security.SecureRandom; import java.util.*; import java.util.regex.*;
 import javax.crypto.Mac; import javax.crypto.spec.SecretKeySpec;
 
@@ -17,28 +17,15 @@ public class Main extends Activity {
   boolean writing, ready, wasMusic;
   byte[] an, dn, key; String mac, pin;
 
+  boolean shown;
   @Override public void onCreate(Bundle b) {
     super.onCreate(b);
     sp = getSharedPreferences("shard", 0);
-    root = new LinearLayout(this); root.setOrientation(1); root.setBackgroundColor(0xff000000);
-    face = new Face(this); root.addView(face, new LinearLayout.LayoutParams(-1, 0, 1));
-    face.watch = sp.getBoolean("watch", true); face.aodFaces = sp.getBoolean("faces", false);
-    panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(32, 0, 32, 32);
-    ScrollView sv = new ScrollView(this); sv.addView(panel); root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
-    status = new TextView(this); status.setTextColor(-1); status.setGravity(Gravity.CENTER); panel.addView(status); say("Neconectat");
-    button("Scanează QR (împerechere)", () -> new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("Scanează codul de pe Shard").setBeepEnabled(false).initiateScan());
-    button("Reconectează", () -> connect(sp.getString("mac", null)));
-    button("Wi-Fi", () -> { nets.clear(); if (!ready) say("Conectează întâi Shard"); else { say("Caut rețele..."); send("t", "scan"); } });
-    button("Mod ceas de birou (AOD)", () -> setAod(true));
-    button("AOD: ceas / fețe", () -> { face.aodFaces = !face.aodFaces; sp.edit().putBoolean("faces", face.aodFaces).apply(); send("t", "aod", "v", face.aodFaces ? "eyes" : "clock"); say(face.aodFaces ? "AOD cu fețe" : "AOD cu ceas"); });
-    button("Fata cu ceas: on / off", () -> { face.watch = !face.watch; sp.edit().putBoolean("watch", face.watch).apply(); say(face.watch ? "Fata cu ceas activă" : "Fata cu ceas oprită"); });
-    for (String m : new String[]{"normal", "happy", "relaxed", "focus", "coding", "sleepy", "curious"})
-      button("Stare: " + m, () -> { face.mood = m; send("t", "mood", "v", m); });
+    face = new Face(this); face.aodFaces = sp.getBoolean("faces", false);
     face.setOnClickListener(v -> { if (face.aod) setAod(false); else send("t", "poke"); });
-    setContentView(root);
-    if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED)
-      requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"}, 1);
-    else connect(sp.getString("mac", null));
+    getWindow().setStatusBarColor(0xff000000); getWindow().setNavigationBarColor(0xff000000);
+    show(false);
+    if (allowed()) connect(sp.getString("mac", null));
     ui.post(new Runnable() { public void run() {
       boolean m = ((AudioManager) getSystemService(AUDIO_SERVICE)).isMusicActive();
       face.music = m;
@@ -46,25 +33,90 @@ public class Main extends Activity {
       ui.postDelayed(this, 1000);
     }});
   }
-  void button(String s, Runnable r) {
-    Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextColor(0xff000000);
-    b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(-1)); b.setOnClickListener(v -> r.run()); panel.addView(b);
+  int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+  GradientDrawable box(int fill, int stroke, int radius) {
+    GradientDrawable g = new GradientDrawable(); g.setColor(fill); g.setCornerRadius(dp(radius));
+    if (stroke != 0) g.setStroke(dp(1), stroke); return g;
+  }
+  TextView text(ViewGroup to, String s, int size, int color, int top) {
+    TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color); t.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-1, -2); l.topMargin = dp(top); to.addView(t, l); return t;
+  }
+  TextView tap(ViewGroup to, String s, boolean primary, Runnable r) {
+    TextView t = text(to, s, 16, primary ? 0xff000000 : 0xffffffff, 10);
+    t.setBackground(box(primary ? 0xffffffff : 0xff111111, primary ? 0 : 0xff2a2a2a, 18));
+    t.setPadding(dp(18), dp(17), dp(18), dp(17));
+    if (primary) t.setTypeface(Typeface.DEFAULT_BOLD);
+    t.setOnClickListener(v -> r.run()); return t;
+  }
+  /** Doua ecrane: imperechere, apoi (doar conectat) comenzile. */
+  void show(boolean connected) {
+    shown = connected;
+    if (face.getParent() != null) ((ViewGroup) face.getParent()).removeView(face);
+    root = new LinearLayout(this); root.setOrientation(1); root.setBackgroundColor(0xff000000);
+    text(root, "S H A R D", 15, 0xffffffff, 18).setTypeface(Typeface.DEFAULT_BOLD);
+    status = text(root, connected ? "\u25CF  Conectat" : "Neconectat", 13, 0xff8a8a8a, 4);
+    root.addView(face, new LinearLayout.LayoutParams(-1, 0, 1));
+    panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(20), 0, dp(20), dp(20));
+    ScrollView sv = new ScrollView(this); sv.addView(panel);
+    root.addView(sv, new LinearLayout.LayoutParams(-1, connected ? 0 : -2, connected ? 1.2f : 0));
+    if (!connected) {
+      text(panel, "Conectează-ți Shard", 24, 0xffffffff, 0);
+      text(panel, "Pe Shard deschide Pairing,\napoi scanează codul de pe ecranul lui.", 14, 0xff8a8a8a, 8);
+      text(panel, "", 1, 0, 8);
+      tap(panel, "Scanează codul QR", true, this::scan);
+      if (sp.contains("mac")) tap(panel, "Reconectează", false, () -> { if (allowed()) connect(sp.getString("mac", null)); });
+    } else {
+      HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
+      LinearLayout row = new LinearLayout(this); hs.addView(row); panel.addView(hs);
+      String[] ids = {"normal", "happy", "relaxed", "focus", "coding", "sleepy"}, names = {"Normal", "Fericit", "Relaxat", "Focus", "Coding", "Somnoros"};
+      TextView[] chips = new TextView[ids.length];
+      for (int i = 0; i < ids.length; i++) {
+        final int n = i;
+        chips[i] = tap(row, names[i], false, () -> {
+          face.mood = ids[n]; send("t", "mood", "v", ids[n]);
+          for (int j = 0; j < chips.length; j++) chip(chips[j], j == n);
+        });
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-2, -2); l.rightMargin = dp(8); chips[i].setLayoutParams(l);
+        chip(chips[i], ids[i].equals(face.mood));
+      }
+      tap(panel, "Ceas de birou", true, () -> setAod(true));
+      tap(panel, "Ecran AOD:  " + (face.aodFaces ? "Față" : "Ceas"), false, () -> {
+        face.aodFaces = !face.aodFaces; sp.edit().putBoolean("faces", face.aodFaces).apply();
+        send("t", "aod", "v", face.aodFaces ? "eyes" : "clock"); show(true);
+      });
+      tap(panel, "Wi-Fi", false, () -> { nets.clear(); say("Caut rețele..."); send("t", "scan"); });
+      tap(panel, "Uită acest Shard", false, () -> { send("t", "unpair"); sp.edit().remove("mac").remove("id").remove("key").apply(); ready = false; show(false); });
+    }
+    setContentView(root);
+  }
+  void chip(TextView t, boolean on) { t.setBackground(box(on ? 0xffffffff : 0xff111111, on ? 0 : 0xff2a2a2a, 30)); t.setTextColor(on ? 0xff000000 : 0xffffffff); }
+  boolean allowed() {
+    if (Build.VERSION.SDK_INT < 31 || checkSelfPermission("android.permission.BLUETOOTH_CONNECT") == PackageManager.PERMISSION_GRANTED) return true;
+    requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"}, 1); return false;
+  }
+  @Override public void onRequestPermissionsResult(int rq, String[] p, int[] r) {
+    if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) { if (pin == null) connect(sp.getString("mac", null)); else connect(mac); }
+    else say("Permite accesul la dispozitive din apropiere");
+  }
+  void scan() {
+    GmsBarcodeScanning.getClient(this, new GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
+      .startScan().addOnSuccessListener(code -> {
+        Matcher m = Pattern.compile("ESP32://([0-9A-Fa-f:]{17})\\|PIN:(\\d{6})").matcher(String.valueOf(code.getRawValue()));
+        if (!m.find()) { say("Acesta nu este un cod Shard"); return; }
+        pin = m.group(2); mac = m.group(1).toUpperCase(Locale.US);
+        if (allowed()) connect(mac);
+      }).addOnFailureListener(e -> say("Scanner: " + e.getMessage()));
   }
   void say(String s) { status.setText(s); }
   void setAod(boolean on) {
-    face.aod = on; ((View) panel.getParent()).setVisibility(on ? View.GONE : View.VISIBLE);
-    if (on) getWindow().addFlags(128); else getWindow().clearFlags(128);  // 128 = KEEP_SCREEN_ON
-    getWindow().getDecorView().setSystemUiVisibility(on ? 5894 : 0);      // imersiv
+    face.aod = on;
+    for (int i = 0; i < root.getChildCount(); i++) if (root.getChildAt(i) != face) root.getChildAt(i).setVisibility(on ? View.GONE : View.VISIBLE);
+    if (on) getWindow().addFlags(128); else getWindow().clearFlags(128);
+    getWindow().getDecorView().setSystemUiVisibility(on ? 5894 : 0);
   }
   @Override public void onBackPressed() { if (face.aod) setAod(false); else super.onBackPressed(); }
   @Override protected void onDestroy() { ui.removeCallbacksAndMessages(null); if (gatt != null) gatt.close(); super.onDestroy(); }
-  @Override protected void onActivityResult(int rq, int rc, Intent d) {
-    IntentResult r = IntentIntegrator.parseActivityResult(rq, rc, d);
-    if (r == null || r.getContents() == null) return;
-    Matcher m = Pattern.compile("ESP32://([0-9A-Fa-f:]{17})\\|PIN:(\\d{6})").matcher(r.getContents());
-    if (!m.find()) { say("Cod QR necunoscut"); return; }
-    pin = m.group(2); connect(m.group(1).toUpperCase(Locale.US));
-  }
 
   void connect(String address) {
     BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
@@ -77,7 +129,7 @@ public class Main extends Activity {
   final BluetoothGattCallback cb = new BluetoothGattCallback() {
     public void onConnectionStateChange(BluetoothGatt g, int s, int state) {
       if (state == BluetoothProfile.STATE_CONNECTED) g.requestMtu(247);
-      else ui.post(() -> { if (g == gatt) { ready = false; say("Deconectat"); } g.close(); });
+      else ui.post(() -> { if (g == gatt) { ready = false; if (face.aod) setAod(false); if (shown) show(false); say("Deconectat"); } g.close(); });
     }
     public void onMtuChanged(BluetoothGatt g, int mtu, int s) { g.discoverServices(); }
     public void onServicesDiscovered(BluetoothGatt g, int s) {
@@ -132,7 +184,7 @@ public class Main extends Activity {
     }
   }
   void online() {
-    ready = true; wasMusic = false; say("Conectat");
+    ready = true; wasMusic = false; show(true);
     send("t", "time", "ts", System.currentTimeMillis() / 1000, "tz", TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000);
   }
   void chooseWifi() {

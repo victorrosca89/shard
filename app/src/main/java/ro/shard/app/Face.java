@@ -2,112 +2,75 @@ package ro.shard.app;
 import android.content.Context; import android.graphics.*; import android.os.SystemClock; import android.view.View;
 import java.text.SimpleDateFormat; import java.util.*;
 
-/** 0 ochi, 1 ceas, 2 fata cu muzica, 3 fata cu ceas de buzunar. Coordonate 200x200. */
+/** Aceeasi fata robot ca pe OLED (coordonate 128x64), plus ceasul AOD. */
 public class Face extends View {
-  public boolean music, watch = true, aodFaces = false, aod = false;
+  public boolean music, aod, aodFaces;
   public String mood = "normal";
   private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-  private int scene = 0, old = 0;
-  private long since = now(), changed = 0;
+  private final float[] cur = {28, 26, 0, 0, 9};   // latime, inaltime, pleoapa, obraji, gura
+  private float mix = 0; private long last;
   public Face(Context c) { super(c); }
-  static long now() { return SystemClock.uptimeMillis(); }
-  static float ease(float x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
-  private int base() { return music ? 2 : mood.equals("sleepy") ? 4 : mood.equals("curious") ? 5 : (aod && !aodFaces) ? 1 : 0; }
-  private void go(int s) { if (s != scene) { old = scene; scene = s; since = changed = now(); } }
-
+  private void fill(int color) { p.setStyle(Paint.Style.FILL); p.setColor(color); }
+  private void line(float w) { p.setStyle(Paint.Style.STROKE); p.setColor(Color.WHITE); p.setStrokeWidth(w); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND); }
   @Override protected void onDraw(Canvas c) {
-    long t = now(), age = t - since;
-    if (scene == 3) { if (age > 7500 || !watch) go(base()); }
-    else if (watch && (!aod || aodFaces) && age > 10000) go(3);
-    else if (scene != base()) go(base());
-    float k = Math.min(getWidth(), getHeight()) / 200f, f = ease((now() - changed) / 900f);
+    long t = SystemClock.uptimeMillis(); float dt = Math.min(100, t - last); last = t;
     c.drawColor(Color.BLACK);
-    c.translate(getWidth() / 2f + (aod ? (float) Math.sin(t / 60000.0) * 8 : 0), getHeight() / 2f);
-    c.scale(k, k); c.translate(-100, -100);
-    if (f < 1) layer(c, old, t, 1 - f, 1 - .12f * f);
-    layer(c, scene, t, f, .88f + .12f * f);
+    float k = Math.min(getWidth() / 140f, getHeight() / 76f);
+    c.translate(getWidth() / 2f + (aod ? (float) Math.sin(t / 60000.0) * 10 : 0), getHeight() / 2f);
+    c.scale(k, k); c.translate(-64, -32);
+    if (aod && !aodFaces && !music) clock(c); else face(c, t, dt);
     postInvalidateOnAnimation();
   }
-  private void layer(Canvas c, int s, long t, float a, float z) {
-    int n = c.saveLayerAlpha(-100, -100, 300, 300, (int) (255 * a));
-    c.scale(z, z, 100, 100);
-    if (s == 0) eyes(c, t); else if (s == 1) clock(c); else if (s < 4) girl(c, t, s == 2); else mooded(c, t, s == 4);
-    c.restoreToCount(n);
-  }
-  private void fill() { p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); }
-  private void line(float w) { p.setStyle(Paint.Style.STROKE); p.setColor(Color.WHITE); p.setStrokeWidth(w); p.setStrokeCap(Paint.Cap.ROUND); }
-  private void eyes(Canvas c, long t) {
-    long b = t % 4200; float open = b < 200 ? Math.max(.08f, Math.abs(b - 100) / 100f) : 1;
-    float h = (mood.equals("relaxed") ? 30 : mood.equals("coding") ? 34 : 50) * open, gx = (float) Math.sin(t / 1300.0) * 7;
-    fill();
-    for (int x : new int[]{55, 145}) c.drawRoundRect(x - 27 + gx, 90 - h / 2, x + 27 + gx, 90 + h / 2, 18, 18, p);
-    if (mood.equals("happy")) { p.setColor(Color.BLACK); c.drawCircle(55 + gx, 135, 35, p); c.drawCircle(145 + gx, 135, 35, p); }
-    line(4); c.drawArc(84, 115, 116, 140, 20, 140, false, p);
+  private void face(Canvas c, long t, float dt) {
+    boolean sleepy = !music && mood.equals("sleepy"), yawn = sleepy && t % 6000 > 4600;
+    float[] to = mood.equals("happy") ? new float[]{28, 22, 0, .62f, 15} : mood.equals("relaxed") ? new float[]{30, 24, .42f, 0, 8}
+        : mood.equals("focus") ? new float[]{30, 22, .15f, 0, 9} : mood.equals("coding") ? new float[]{24, 20, .1f, 0, 6}
+        : sleepy ? new float[]{28, 24, .45f, 0, 6} : new float[]{28, 26, 0, 0, 9};
+    float e = 1 - (float) Math.exp(-dt / 110);
+    for (int i = 0; i < 5; i++) cur[i] += (to[i] - cur[i]) * e;
+    mix += ((music ? 1 : 0) - mix) * (1 - (float) Math.exp(-dt / 220));
+    float shut = 1 - Math.abs(mix * 2 - 1);                       // clipeste in timpul tranzitiei
+    boolean tune = mix > .5f;
+    long b = t % 4200; float open = b < 200 ? Math.abs(b - 100) / 100f : 1;
+    if (sleepy) open *= yawn ? .15f : .65f + .3f * (float) Math.sin(t / 900.0);
+    float h = Math.max(2, cur[1] * open * (1 - .9f * shut));
+    float gx = tune || sleepy ? 0 : 6 * (float) Math.tanh(3 * Math.sin(t / 1700.0));
+    float bob = mix * 3 * (float) Math.sin(t / 240.0);
+    c.save(); c.translate(0, bob);
+    for (int s = -1; s <= 1; s += 2) {
+      float x = 64 + s * 27 + gx, y = 22;
+      if (tune) {
+        line(4); Path a = new Path(); a.moveTo(x - 11, y + 4); a.quadTo(x, y - 12 * (1 - shut), x + 11, y + 4); c.drawPath(a, p);
+      } else {
+        fill(Color.WHITE); c.drawRoundRect(x - cur[0] / 2, y - h / 2, x + cur[0] / 2, y + h / 2, 10, Math.min(10, h / 2), p);
+        fill(Color.BLACK); c.drawRect(x - 17, y - h / 2 - 1, x + 17, y - h / 2 + cur[2] * h, p);
+        if (cur[3] > .02f) c.drawCircle(x, y + h / 2 + 16 - cur[3] * h * .8f, 16, p);
+      }
+    }
+    fill(Color.WHITE); c.drawRoundRect(61 + gx * .35f, 37, 67 + gx * .35f, 42, 2, 2, p);
+    if (yawn) c.drawOval(59, 46, 69, 58, p);
+    else { line(2); float w = cur[4]; c.drawArc(64 - w, 45, 64 + w, 56, 20, 140, false, p); }
+    if (mix > .02f) {
+      int al = (int) (255 * mix);
+      line(3); p.setAlpha(al); c.drawArc(9, 1, 119, 55, 180, 180, false, p);
+      fill(Color.WHITE); p.setAlpha(al); c.drawRoundRect(3, 22, 16, 46, 6, 6, p); c.drawRoundRect(112, 22, 125, 46, 6, 6, p);
+    }
+    c.restore();
+    if (mix > .02f) for (int i = 0; i < 2; i++) {
+      float q = ((t + i * 1700) % 3400) / 3400f, x = (i == 0 ? 26 : 100) + 3 * (float) Math.sin(q * 8), y = 66 - 24 * q;
+      fill(Color.WHITE); p.setAlpha((int) (255 * mix * Math.sin(q * Math.PI)));
+      c.drawCircle(x, y, 2.2f, p); c.drawRect(x + 1, y - 9, x + 2.4f, y, p); c.drawRect(x + 1, y - 9, x + 6, y - 7, p);
+    }
+    if (sleepy) for (int i = 0; i < 3; i++) {
+      float q = ((t + i * 1500) % 4500) / 4500f;
+      fill(Color.WHITE); p.setAlpha((int) (255 * Math.sin(q * Math.PI))); p.setTextSize(6 + 7 * q); c.drawText("z", 104 + 14 * q, 40 - 38 * q, p);
+    }
   }
   private void clock(Canvas c) {
-    Date d = new Date(); fill(); p.setTextAlign(Paint.Align.CENTER);
+    Date d = new Date(); fill(Color.WHITE); p.setTextAlign(Paint.Align.CENTER);
     p.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
-    p.setTextSize(62); c.drawText(new SimpleDateFormat("HH:mm", Locale.US).format(d), 100, 108, p);
-    p.setTextSize(13); c.drawText(new SimpleDateFormat("EEEE, d MMMM", new Locale("ro")).format(d), 100, 136, p);
+    p.setTextSize(44); c.drawText(new SimpleDateFormat("HH:mm", Locale.US).format(d), 64, 42, p);
+    p.setTextSize(8); c.drawText(new SimpleDateFormat("EEEE, d MMMM", new Locale("ro")).format(d), 64, 58, p);
+    p.setTextAlign(Paint.Align.LEFT);
   }
-  private void girl(Canvas c, long t, boolean listening) {
-    float bob = (float) Math.sin(t / (listening ? 240.0 : 800.0)) * (listening ? 4 : 1.5f);
-    c.save(); c.rotate(listening ? bob : 0, 100, 140); c.translate(0, bob);
-    line(3);
-    Path hair = new Path();
-    hair.moveTo(48, 150); hair.cubicTo(30, 100, 45, 30, 100, 30); hair.cubicTo(155, 30, 170, 100, 152, 150);
-    hair.moveTo(62, 80); hair.cubicTo(85, 78, 105, 65, 112, 48); hair.cubicTo(118, 68, 128, 78, 140, 82);
-    c.drawPath(hair, p);
-    c.drawArc(62, 48, 138, 138, 0, 180, false, p);
-    c.drawLine(88, 137, 88, 152, p); c.drawLine(112, 137, 112, 152, p);
-    c.drawArc(55, 150, 145, 220, 180, 180, false, p);
-    if (listening) { c.drawArc(72, 90, 92, 102, 0, 180, false, p); c.drawArc(108, 90, 128, 102, 0, 180, false, p); }
-    else { fill(); c.drawOval(77, 89, 87, 102, p); c.drawOval(113, 89, 123, 102, p); line(3); }
-    c.drawArc(90, 108, 110, 122, 20, 140, false, p);
-    if (listening) {
-      c.drawArc(54, 38, 146, 140, 190, 160, false, p); fill();
-      c.drawRoundRect(48, 80, 64, 114, 7, 7, p); c.drawRoundRect(136, 80, 152, 114, 7, 7, p);
-    }
-    c.restore();
-    if (listening) for (int i = 0; i < 4; i++) {
-      float q = ((t + i * 650) % 2600) / 2600f, x = (i % 2 == 0 ? 28 : 170) + (float) Math.sin(q * 6 + i) * 8, y = 125 - q * 100;
-      fill(); p.setAlpha((int) (255 * Math.sin(q * Math.PI))); c.drawCircle(x, y, 5, p); c.drawRect(x + 3, y - 18, x + 5, y, p); c.drawRect(x + 3, y - 18, x + 12, y - 15, p);
-    } else pocketWatch(c, t - since);
-  }
-  private void mooded(Canvas c, long t, boolean sleepy) {
-    float w = (float) Math.sin(t / 900.0);
-    c.save(); c.rotate(sleepy ? 5 + 4 * w : 7 * w, 100, 140);
-    line(3); c.drawArc(45, 30, 155, 160, 150, 240, false, p); c.drawArc(62, 48, 138, 138, 0, 180, false, p);
-    c.drawLine(62, 93, 62, 80, p); c.drawLine(138, 93, 138, 80, p); c.drawArc(62, 55, 138, 105, 180, 180, false, p);
-    c.drawArc(55, 150, 145, 220, 180, 180, false, p);
-    if (sleepy) {
-      c.drawLine(74, 96, 90, 96, p); c.drawLine(110, 96, 126, 96, p); fill();
-      if (t % 6000 > 4600) c.drawOval(92, 108, 108, 126, p); else c.drawRect(93, 116, 107, 119, p);
-    } else {
-      float x = (float) Math.sin(t / 600.0) * 3; fill(); c.drawCircle(82, 95, 8, p); c.drawCircle(118, 95, 10, p);
-      p.setColor(Color.BLACK); c.drawCircle(82 + x, 95, 4, p); c.drawCircle(118 + x, 95, 4, p);
-      line(3); c.drawCircle(100, 118, 5, p); c.drawLine(108, 79, 128, 74, p);
-    }
-    c.restore(); fill(); p.setTextAlign(Paint.Align.CENTER);
-    if (sleepy) for (int i = 0; i < 3; i++) { float q = ((t + i * 900) % 2700) / 2700f; p.setTextSize(12 + 18 * q); c.drawText("z", 155 + 20 * q, 80 - 60 * q, p); }
-    else { p.setTextSize(44); c.drawText("?", 172, 55 - 10 * Math.abs(w), p); }
-  }
-  private void pocketWatch(Canvas c, long age) {
-    float in = ease((age - 500) / 1200f), open = ease((age - 1900) / 1100f) - ease((age - 5500) / 700f), out = ease((age - 6300) / 1100f);
-    if (in <= 0 || out >= 1) return;
-    float x = 145 + (100 - 145) * out, y = 215 - 60 * in - 60 * out, s = in * (1 - out);
-    c.save(); c.translate(x, y); c.scale(s, s);
-    p.setStyle(Paint.Style.FILL); p.setColor(Color.BLACK); c.drawCircle(0, 0, 30, p);
-    line(3); c.drawCircle(0, 0, 30, p); c.drawCircle(0, -35, 5, p);
-    for (int i = 0; i < 12; i++) { c.drawLine(0, -26, 0, -23, p); c.rotate(30); }
-    Calendar n = Calendar.getInstance();
-    float m = n.get(Calendar.MINUTE), h = n.get(Calendar.HOUR) + m / 60, sec = n.get(Calendar.SECOND) + n.get(Calendar.MILLISECOND) / 1000f;
-    hand(c, h * 30, 14, 3); hand(c, m * 6, 21, 2); hand(c, sec * 6, 23, 1);
-    float w = 30 * (float) Math.cos(open * Math.PI);  // capacul se rabate pe balamaua din stanga
-    p.setStyle(Paint.Style.FILL); p.setColor(Color.BLACK);
-    RectF lid = new RectF(Math.min(-30, -30 + w * 2), -30, Math.max(-30, -30 + w * 2), 30);
-    c.drawOval(lid, p); line(3); c.drawOval(lid, p);
-    c.restore();
-  }
-  private void hand(Canvas c, float deg, float len, float w) { line(w); c.save(); c.rotate(deg); c.drawLine(0, 0, 0, -len, p); c.restore(); }
 }
