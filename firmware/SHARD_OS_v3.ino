@@ -939,6 +939,11 @@ struct SharedState {
 
 extern SharedState gState;
 static const char* const MOOD_NAMES[6] = { "normal", "happy", "relaxed", "focus", "coding", "sleepy" };
+static int8_t gSyncX = 0, gSyncY = 0;      // fata sincronizata cu telefonul
+static bool gSyncBlink = false, gOpenPlayer = false, gWxOk = false;
+static uint32_t gSyncAt = 0;
+static int gWxTemp = 0;
+static char gWxText[12] = "";
 
 uint32_t shardNowEpoch();
 bool shardLocalTime(struct tm* out);
@@ -2108,6 +2113,9 @@ static void handleMessage(const RxMsg& m) {
   else if (strcmp(t, "talk") == 0) { int ms = (int)jint(doc["ms"], 2000); if (ms < 200) ms = 200; if (ms > 15000) ms = 15000; gState.talkUntil = millis() + (uint32_t)ms; gState.showReq = 1; sendAck("talk"); }
   else if (strcmp(t, "poke") == 0) { gState.pokeReq = 1; sendAck("poke"); }
   else if (strcmp(t, "info") == 0) handleInfo();
+  else if (strcmp(t, "sync") == 0) { gSyncX = (int8_t)jint(doc["x"], 0); gSyncY = (int8_t)jint(doc["y"], 0); if (jbool(doc["b"])) gSyncBlink = true; gSyncAt = millis(); }
+  else if (strcmp(t, "player") == 0) gOpenPlayer = true;
+  else if (strcmp(t, "wx") == 0) { gWxTemp = (int)jint(doc["temp"], 0); strlcpy(gWxText, doc["s"] | "", sizeof(gWxText)); gWxOk = true; }
   else if (strcmp(t, "scan") == 0) handleScan();
   else if (strcmp(t, "wifi") == 0) handleWifi(doc);
   else if (strcmp(t, "unpair") == 0) {
@@ -2207,9 +2215,10 @@ static void textCentered(int y, const char* s, uint8_t size, int dx) {
 }
 
 static void header(const char* title) {
-  display.fillRect(0, 0, SHARD_OLED_W, 10, WHITE_);
-  textAt(2, 1, title, 1, BLACK_);
-  if (gState.authed) textAt(SHARD_OLED_W - 14, 1, "BT", 1, BLACK_);
+  textAt(2, 0, title, 1);
+  if (gState.authed) display.fillCircle(SHARD_OLED_W - 5, 3, 3, WHITE_);
+  else display.drawCircle(SHARD_OLED_W - 5, 3, 3, WHITE_);
+  display.drawFastHLine(0, 10, SHARD_OLED_W, WHITE_);
   display.setTextColor(WHITE_);
 }
 
@@ -2376,24 +2385,17 @@ static void drawAod() {
   } else {
     strcpy(buf, "--:--");
   }
-  textCentered(8 + s_aodDy, buf, 3, s_aodDx);
-
+  textCentered(6 + s_aodDy, buf, 4, s_aodDx);
+  display.drawRoundRect(0, 42, 128, 22, 7, WHITE_);
   if (ok) {
-    static const char* DAYS[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-    static const char* MONS[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-    if (s_use24) snprintf(buf, sizeof(buf), "%s %d %s", DAYS[t.tm_wday], t.tm_mday, MONS[t.tm_mon]);
-    else snprintf(buf, sizeof(buf), "%s %d %s %s", DAYS[t.tm_wday], t.tm_mday, MONS[t.tm_mon], t.tm_hour >= 12 ? "PM" : "AM");
-  } else {
-    strcpy(buf, "No time - sync");
-  }
-  textCentered(37 + s_aodDy, buf, 1, s_aodDx);
-
-  if (gState.unread > 0) snprintf(buf, sizeof(buf), "! %d notifications", gState.unread);
-  else if (storageTrustedCount() == 0) strcpy(buf, "SEL = Pair");
-  else if (gState.authed) strcpy(buf, "BT connected");
-  else strcpy(buf, "BT disconnected");
-  textCentered(50 + s_aodDy, buf, 1, s_aodDx);
-
+    static const char* DAYS[7] = { "Dum", "Lun", "Mar", "Mie", "Joi", "Vin", "Sam" };
+    snprintf(buf, sizeof(buf), "%s %02d.%02d", DAYS[t.tm_wday], t.tm_mday, t.tm_mon + 1);
+  } else strcpy(buf, "Sync...");
+  textAt(6, 50, buf, 1);
+  if (gState.unread > 0) snprintf(buf, sizeof(buf), "%d noi", gState.unread);
+  else if (gWxOk) snprintf(buf, sizeof(buf), "%d%cC %s", gWxTemp, 247, gWxText);
+  else strcpy(buf, gState.authed ? "BT" : "--");
+  textAt(122 - (int)strlen(buf) * 6, 50, buf, 1);
   display.display();
 }
 
@@ -2418,16 +2420,12 @@ static bool eBlinking = false;
 static uint8_t eBlinkMask = 3;
 
 static void drawMusicExtras(uint32_t now) {
-  display.drawRoundRect(9, 1, 110, 44, 22, WHITE_);                    // banda castilor
-  display.fillRect(9, 24, 110, 22, BLACK_);
-  display.fillRoundRect(3, 17, 13, 24, 5, WHITE_);
-  display.fillRoundRect(112, 17, 13, 24, 5, WHITE_);
-  for (int i = 0; i < 2; i++) {                                        // note care urca
-    int p = (int)((now / 35 + i * 50) % 100);
-    int x = (i ? 100 : 24) + (int)(sinf(p / 12.0f) * 3), y = 62 - p / 4;
+  for (int i = 0; i < 4; i++) {                                        // note plutitoare
+    int p = (int)((now / 32 + i * 25) % 100);
+    int x = (i % 2 ? 112 : 8) + (int)(sinf(p / 10.0f + i) * 4), y = 62 - p / 2;
     display.fillCircle(x, y, 2, WHITE_);
-    display.drawFastVLine(x + 2, y - 8, 8, WHITE_);
-    display.drawFastHLine(x + 2, y - 8, 4, WHITE_);
+    display.drawFastVLine(x + 2, y - 9, 9, WHITE_);
+    display.drawLine(x + 2, y - 9, x + 6, y - 6, WHITE_);
   }
 }
 
@@ -2463,7 +2461,7 @@ static void drawEyes() {
   bool yawn = sleepy && (now % 6000UL) > 4600UL;
 
   // forma tinta + morphing fluid
-  const EyeP& t = poke ? EYE_SURPRISE : EYE_T[m];
+  const EyeP& t = poke ? EYE_SURPRISE : EYE_T[music ? 1 : m];      // muzica: fata zambitoare
   float k = dt / 110.0f; if (k > 0.6f) k = 0.6f;
   eCur.w += (t.w - eCur.w) * k;       eCur.h += (t.h - eCur.h) * k;
   eCur.gap += (t.gap - eCur.gap) * k; eCur.cy += (t.cy - eCur.cy) * k;
@@ -2485,6 +2483,10 @@ static void drawEyes() {
     uint32_t lo = (m == 2 || m == 3) ? 2500 : 900;
     uint32_t hi = (m == 2) ? 5000 : (m == 3 ? 6000 : 3200);
     eNextLook = now + (uint32_t)random((long)lo, (long)hi);
+  }
+  if (now - gSyncAt < 4000UL) {                 // urmeaza fata din telefon
+    eTx = gSyncX; eTy = gSyncY; eNextBlink = now + 5000;
+    if (gSyncBlink) { gSyncBlink = false; eBlinking = true; eBlinkStart = now; eBlinkMask = 3; }
   }
   if (poke) { eTx = 0; eTy = 0; }
   float gk = dt / (m == 4 ? 45.0f : 70.0f); if (gk > 0.6f) gk = 0.6f;
@@ -2588,21 +2590,17 @@ static uint8_t s_menuSel = 0;
 
 static void drawMenu() {
   display.clearDisplay();
-  header("MENU");
-  uint8_t top = s_menuSel < 4 ? 0 : (uint8_t)(s_menuSel - 3);
-  for (uint8_t i = 0; i < 4 && (top + i) < 7; i++) {
-    uint8_t idx = (uint8_t)(top + i);
-    int y = 13 + i * 12;
-    if (idx == s_menuSel) {
-      display.fillRoundRect(2, y - 1, 118, 11, 3, WHITE_);
-      textAt(8, y + 1, MENU_ITEMS[idx], 1, BLACK_);
-    } else {
-      textAt(8, y + 1, MENU_ITEMS[idx], 1, WHITE_);
-    }
+  header("MENIU");
+  static const char* ICONS = "!>*oQiS";
+  display.fillRoundRect(46, 14, 36, 32, 9, WHITE_);
+  char ic[2] = { ICONS[s_menuSel], 0 };
+  textAt(57, 19, ic, 3, BLACK_);
+  textAt(8, 26, "<", 1); textAt(116, 26, ">", 1);
+  textCentered(49, MENU_ITEMS[s_menuSel], 1, 0);
+  for (int i = 0; i < 7; i++) {
+    if (i == s_menuSel) display.fillRect(41 + i * 7, 60, 5, 3, WHITE_);
+    else display.drawPixel(43 + i * 7, 61, WHITE_);
   }
-  display.drawFastVLine(125, 12, 50, WHITE_);                 // bara de derulare
-  int th = 50 / 7 + 2, ty = 12 + (int)s_menuSel * (50 - th) / 6;
-  display.fillRect(124, ty, 3, th, WHITE_);
   display.display();
 }
 
@@ -2694,43 +2692,28 @@ static void drawMarquee(int x, int y, const char* s, uint32_t now) {
 static void drawMedia() {
   uint32_t now = millis();
   display.clearDisplay();
-  header("MEDIA");
-  if (!gState.authed) {
-    textCentered(26, "Phone not connected", 1);
+  header("PLAYER");
+  if (!gState.authed || !gState.mediaValid) {
+    textCentered(30, gState.authed ? "Porneste o melodie" : "Telefon deconectat", 1, 0);
     display.display();
     return;
   }
-  if (!gState.mediaValid) {
-    textCentered(22, "Nothing playing", 1);
-    textCentered(34, "Start some music", 1);
-    display.display();
-    return;
-  }
-  drawMarquee(2, 13, gState.mediaTitle, now);
-  char a[24];
+  drawMarquee(2, 14, gState.mediaTitle, now);
+  char a[22];
   strlcpy(a, gState.mediaArtist, sizeof(a));
-  textAt(2, 23, a);
+  textCentered(25, a, 1, 0);
   uint32_t pos = gState.mediaPos;
   if (gState.mediaPlaying) pos += (now - gState.mediaBaseMs) / 1000UL;
   if (gState.mediaDur > 0 && pos > gState.mediaDur) pos = gState.mediaDur;
-  display.drawRect(2, 36, 124, 7, WHITE_);
-  if (gState.mediaDur > 0) {
-    int w = (int)((uint64_t)pos * 120 / gState.mediaDur);
-    display.fillRect(4, 38, w, 3, WHITE_);
-  }
-  char t1[8], t2[8], tl[20];
-  fmtMmSs(pos, t1, sizeof(t1));
-  fmtMmSs(gState.mediaDur, t2, sizeof(t2));
-  snprintf(tl, sizeof(tl), "%s/%s", t1, t2);
-  textAt(2, 46, tl);
-  // icon play / pauza
-  if (gState.mediaPlaying) {
-    display.fillRect(112, 46, 3, 8, WHITE_);
-    display.fillRect(118, 46, 3, 8, WHITE_);
-  } else {
-    display.fillTriangle(112, 46, 112, 54, 120, 50, WHITE_);
-  }
-  textAt(2, 56, "SEL=play NEXT=next", 1);
+  int w = gState.mediaDur ? (int)((uint64_t)pos * 118 / gState.mediaDur) : 0;
+  display.drawFastHLine(5, 39, 118, WHITE_);
+  display.fillRect(5, 38, w, 3, WHITE_);
+  display.fillCircle(5 + w, 39, 3, WHITE_);
+  display.fillCircle(64, 54, 9, WHITE_);
+  if (gState.mediaPlaying) { display.fillRect(60, 50, 3, 9, BLACK_); display.fillRect(66, 50, 3, 9, BLACK_); }
+  else display.fillTriangle(61, 49, 61, 59, 69, 54, BLACK_);
+  display.fillTriangle(38, 54, 46, 49, 46, 59, WHITE_); display.fillRect(36, 49, 2, 11, WHITE_);
+  display.fillTriangle(90, 54, 82, 49, 82, 59, WHITE_); display.fillRect(90, 49, 2, 11, WHITE_);
   display.display();
 }
 
@@ -2742,7 +2725,7 @@ static void enterFlash() {
   if (s_screen == S_FLASH) return;
   s_flashPrev = s_screen;
   go(S_FLASH);
-  ledOverride(true, 255, 255, 255);
+  { bool on; uint8_t r, g, b, br; ledGetUser(&on, &r, &g, &b, &br); if (!(r | g | b)) r = g = b = 255; ledOverride(true, r, g, b); }
   if (s_oledOk) {
     display.fillScreen(WHITE_);
     display.display();
@@ -3109,6 +3092,8 @@ void uiLoop() {
     gState.showReq = 0;
     if (s_screen == S_AOD || s_screen == S_MENU || s_screen == S_MEDIA || s_screen == S_SYSINFO || s_screen == S_SETTINGS) go(S_EYES);
   }
+
+  if (gOpenPlayer) { gOpenPlayer = false; if (s_screen != S_PAIR) go(S_MEDIA); }
 
   if (!s_oledOk) return;
   if ((int32_t)(now - s_nextFrame) < 0) return;

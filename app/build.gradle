@@ -1,7 +1,10 @@
 plugins { id 'com.android.application' }
 android {
+  signingConfigs { release { storeFile file('shard.jks'); storePassword 'f058f44d8bbaef86c703495e'; keyAlias 'shard'; keyPassword 'f058f44d8bbaef86c703495e' } }
+  buildTypes { release { signingConfig signingConfigs.release } }
+  lint { checkReleaseBuilds false }
   namespace 'ro.shard.app'; compileSdk 34
-  defaultConfig { applicationId 'ro.shard.app'; minSdk 26; targetSdk 34; versionCode 3; versionName '1.2' }
+  defaultConfig { applicationId 'ro.shard.app'; minSdk 26; targetSdk 34; versionCode 20; versionName '2.0' }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies { implementation 'com.google.android.gms:play-services-code-scanner:16.1.0' }

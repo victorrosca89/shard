@@ -1,9 +1,9 @@
 package ro.shard.app;
 import android.app.*; import android.bluetooth.*; import android.content.*; import android.content.pm.PackageManager;
-import android.media.AudioManager; import android.graphics.Typeface; import android.graphics.drawable.GradientDrawable; import android.os.*; import android.text.InputType; import android.view.*; import android.widget.*;
+import android.media.AudioManager; import android.media.MediaMetadata; import android.media.session.*; import android.net.Uri; import android.provider.Settings; import android.graphics.Typeface; import android.graphics.drawable.GradientDrawable; import android.os.*; import android.text.InputType; import android.view.*; import android.widget.*;
 import com.google.mlkit.vision.barcode.common.Barcode; import com.google.mlkit.vision.codescanner.*; import org.json.JSONObject;
 import java.nio.charset.StandardCharsets; import java.security.SecureRandom; import java.util.*; import java.util.regex.*;
-import javax.crypto.Mac; import javax.crypto.spec.SecretKeySpec;
+import java.io.InputStream; import java.net.*; import java.text.Normalizer; import javax.crypto.Mac; import javax.crypto.spec.SecretKeySpec;
 
 @SuppressWarnings({"deprecation", "MissingPermission"})
 public class Main extends Activity {
@@ -14,25 +14,107 @@ public class Main extends Activity {
   final List<String> nets = new ArrayList<>();
   BluetoothGatt gatt; BluetoothGattCharacteristic cmd;
   SharedPreferences sp; Face face; TextView status; LinearLayout root, panel;
-  boolean writing, ready, wasMusic;
+  boolean writing, ready; static Main live; String lastMedia = ""; long ticks, lastNoteAt; String lastNote = "";
   byte[] an, dn, key; String mac, pin;
 
   boolean shown;
   @Override public void onCreate(Bundle b) {
-    super.onCreate(b);
+    super.onCreate(b); live = this;
     sp = getSharedPreferences("shard", 0);
-    face = new Face(this); face.aodFaces = sp.getBoolean("faces", false);
-    face.setOnClickListener(v -> { if (face.aod) setAod(false); else send("t", "poke"); });
+    face = new Face(this); face.mood = sp.getString("mood", "normal");
+    face.look = (x, y, blink) -> { if (ready && queue.size() < 2) send("t", "sync", "x", x, "y", y, "b", blink); };
+    face.setOnClickListener(v -> send("t", "poke"));
     getWindow().setStatusBarColor(0xff000000); getWindow().setNavigationBarColor(0xff000000);
     show(false);
-    if (!sp.getBoolean("seen", false)) { help(); sp.edit().putBoolean("seen", true).apply(); }
+    if (!sp.getBoolean("seen2", false)) { help(); sp.edit().putBoolean("seen2", true).apply(); }
     if (allowed()) connect(sp.getString("mac", null));
-    ui.post(new Runnable() { public void run() {
-      boolean m = ((AudioManager) getSystemService(AUDIO_SERVICE)).isMusicActive();
-      face.music = m;
-      if (m != wasMusic && ready) { wasMusic = m; send("t", "media", "title", "Muzica", "playing", m); }
-      ui.postDelayed(this, 1000);
-    }});
+    ui.post(new Runnable() { public void run() { tick(); ui.postDelayed(this, 1000); } });
+  }
+  void tick() {
+    AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+    String title = "", artist = ""; long pos = 0, dur = 0; boolean playing = am.isMusicActive();
+    try {  // merge doar daca accesul la notificari este permis
+      for (android.media.session.MediaController c : ((MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE)).getActiveSessions(new ComponentName(this, Notes.class))) {
+        MediaMetadata md = c.getMetadata(); PlaybackState st = c.getPlaybackState();
+        if (md == null) continue;
+        title = clean(md.getString(MediaMetadata.METADATA_KEY_TITLE), 36); artist = clean(md.getString(MediaMetadata.METADATA_KEY_ARTIST), 22);
+        dur = Math.max(0, md.getLong(MediaMetadata.METADATA_KEY_DURATION) / 1000);
+        if (st != null) pos = Math.max(0, st.getPosition() / 1000);
+        break;
+      }
+    } catch (SecurityException ignored) { }
+    face.music = playing;
+    String now = title + artist + playing;
+    ticks++;
+    if (!ready) return;
+    if (!now.equals(lastMedia) || (playing && ticks % 10 == 0)) {
+      lastMedia = now; send("t", "media", "title", title.isEmpty() ? "Muzica" : title, "artist", artist, "playing", playing, "pos", pos, "dur", dur);
+    }
+    if (ticks % 600 == 0) sendTime();
+    if (ticks % 1800 == 0) weather();
+  }
+  static String clean(String s, int max) {
+    if (s == null) return "";
+    s = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("[^\\x20-\\x7e]", "");
+    return s.length() > max ? s.substring(0, max) : s;
+  }
+  void note(String app, String title, String text) {
+    ui.post(() -> {
+      String all = app + title + text; long t = SystemClock.uptimeMillis();
+      if (all.equals(lastNote) && t - lastNoteAt < 10000) return;
+      lastNote = all; lastNoteAt = t; send("t", "notif", "app", clean(app, 11), "title", clean(title, 28), "text", clean(text, 60));
+    });
+  }
+  void sendTime() { send("t", "time", "ts", System.currentTimeMillis() / 1000, "tz", TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000); }
+  static JSONObject get(String url) throws Exception {
+    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(); c.setConnectTimeout(8000); c.setReadTimeout(8000);
+    try (InputStream in = c.getInputStream(); Scanner sc = new Scanner(in, "UTF-8").useDelimiter("\\A")) { return new JSONObject(sc.next()); }
+  }
+  void weather() {
+    String city = sp.getString("city", "");
+    if (city.isEmpty()) return;
+    new Thread(() -> {
+      try {
+        JSONObject g = get("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + URLEncoder.encode(city, "UTF-8")).getJSONArray("results").getJSONObject(0);
+        JSONObject w = get("https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code&latitude=" + g.getDouble("latitude") + "&longitude=" + g.getDouble("longitude")).getJSONObject("current");
+        int code = w.getInt("weather_code"), temp = (int) Math.round(w.getDouble("temperature_2m"));
+        String d = code == 0 ? "Senin" : code <= 3 ? "Nori" : code <= 48 ? "Ceata" : code <= 67 ? "Ploaie" : code <= 77 ? "Ninsoare" : code <= 82 ? "Averse" : code <= 86 ? "Ninsoare" : "Furtuna";
+        ui.post(() -> { send("t", "wx", "temp", temp, "s", d); say(clean(city, 20) + ": " + temp + "\u00B0C, " + d); });
+      } catch (Exception e) { ui.post(() -> say("Vremea nu e disponibilă")); }
+    }).start();
+  }
+  void askCity() {
+    EditText e = new EditText(this); e.setSingleLine(); e.setText(sp.getString("city", ""));
+    new AlertDialog.Builder(this).setTitle("Orașul tău").setView(e).setPositiveButton("Salvează", (d, w) -> { sp.edit().putString("city", e.getText().toString().trim()).apply(); weather(); }).show();
+  }
+  void led(boolean on, boolean save) {
+    int c = sp.getInt("color", -1);
+    send("t", "led", "on", on, "r", (c >> 16) & 255, "g", (c >> 8) & 255, "b", c & 255, "br", sp.getInt("br", 128), "sv", save);
+  }
+  long lastLed; boolean flash;
+  void colors() {
+    LinearLayout l = new LinearLayout(this); l.setOrientation(1); l.setPadding(dp(16), dp(8), dp(16), 0);
+    l.addView(new Wheel(this, sp.getInt("color", -1), (c, done) -> {
+      sp.edit().putInt("color", c).apply();
+      if (done || SystemClock.uptimeMillis() - lastLed > 150) { lastLed = SystemClock.uptimeMillis(); led(true, done); }
+    }));
+    text(l, "Luminozitate", 13, 0xffaaaaaa, 8);
+    SeekBar sb = new SeekBar(this); sb.setMax(255); sb.setProgress(sp.getInt("br", 128)); l.addView(sb);
+    sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+      public void onProgressChanged(SeekBar s, int v, boolean user) { sp.edit().putInt("br", v).apply(); }
+      public void onStartTrackingTouch(SeekBar s) { }
+      public void onStopTrackingTouch(SeekBar s) { led(true, true); }
+    });
+    new AlertDialog.Builder(this).setTitle("Culoare LED și lanternă").setView(l).setPositiveButton("Gata", null).setNegativeButton("Stinge LED", (d, w) -> led(false, true)).show();
+  }
+  void notifAccess() {
+    new AlertDialog.Builder(this).setTitle("Notificări și player").setMessage("Activează „Shard” în lista următoare. Dacă apare blocat: Setări → Aplicații → Shard → ⋮ → Permite setările restricționate, apoi încearcă din nou.")
+      .setPositiveButton("Deschide lista", (d, w) -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+      .setNegativeButton("Info aplicație", (d, w) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())))).show();
+  }
+  void key(int code) {
+    AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+    am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code)); am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
   }
   int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
   GradientDrawable box(int fill, int stroke, int radius) {
@@ -62,7 +144,7 @@ public class Main extends Activity {
     status = text(root, connected ? "\u25CF  Conectat" : "\u25CB  Neconectat", 12, 0xffbbbbbb, 8);
     status.setBackground(box(0xff101010, 0xff262626, 30)); status.setPadding(dp(16), dp(7), dp(16), dp(7));
     LinearLayout.LayoutParams sl = (LinearLayout.LayoutParams) status.getLayoutParams(); sl.width = -2; sl.gravity = Gravity.CENTER_HORIZONTAL;
-    stage = new FrameLayout(this); stage.addView(face); frame(true);
+    stage = new FrameLayout(this); stage.addView(face); frame();
     root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
     panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(20), 0, dp(20), dp(20));
     ScrollView sv = new ScrollView(this); sv.addView(panel);
@@ -85,20 +167,23 @@ public class Main extends Activity {
       for (int i = 0; i < ids.length; i++) {
         final int n = i;
         chips[i] = tap(row, names[i], false, () -> {
-          face.mood = ids[n]; send("t", "mood", "v", ids[n]);
+          face.mood = ids[n]; sp.edit().putString("mood", ids[n]).apply(); send("t", "mood", "v", ids[n]);
           for (int j = 0; j < chips.length; j++) chip(chips[j], j == n);
         });
         LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-2, -2); l.rightMargin = dp(8); chips[i].setLayoutParams(l);
         chip(chips[i], ids[i].equals(face.mood));
       }
-      LinearLayout a = pair(), b = pair();
-      tile(a, "\u25F7\nCeas de birou", true, () -> setAod(true));
-      tile(a, "\u25D0\nAOD: " + (face.aodFaces ? "Față" : "Ceas"), false, () -> {
-        face.aodFaces = !face.aodFaces; sp.edit().putBoolean("faces", face.aodFaces).apply();
-        send("t", "aod", "v", face.aodFaces ? "eyes" : "clock"); show(true);
-      });
+      LinearLayout a = pair(), b = pair(), c = pair(), d = pair();
+      tile(a, "\u266B\nPlayer pe Shard", true, () -> send("t", "player"));
+      tile(a, "\u25C9\nCuloare LED", false, this::colors);
+      tile(b, "\u2600\nLanternă", false, () -> send("t", "flash", "on", flash = !flash));
       tile(b, "\u2301\nWi-Fi", false, () -> { nets.clear(); say("Caut rețele..."); send("t", "scan"); });
-      tile(b, "?\nTutorial", false, this::help);
+      tile(c, "\u2709\nNotificări", false, this::notifAccess);
+      tile(c, "\u2601\nVreme", false, this::askCity);
+      tile(d, "\u25D0\nEcran: " + (sp.getBoolean("faces", true) ? "Față" : "Ceas"), false, () -> {
+        boolean f = !sp.getBoolean("faces", true); sp.edit().putBoolean("faces", f).apply(); send("t", "aod", "v", f ? "eyes" : "clock"); show(true);
+      });
+      tile(d, "?\nTutorial", false, this::help);
       text(panel, "Uită acest Shard", 13, 0xff777777, 18).setOnClickListener(v -> { send("t", "unpair"); sp.edit().remove("mac").remove("id").remove("key").apply(); ready = false; show(false); });
     }
     for (int i = 0; i < panel.getChildCount(); i++) {
@@ -107,11 +192,10 @@ public class Main extends Activity {
     }
     setContentView(root);
   }
-  void frame(boolean on) {
+  void frame() {
     LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-1, 0, 1);
-    if (on) l.setMargins(dp(20), dp(14), dp(20), dp(14));
-    stage.setLayoutParams(l); stage.setPadding(dp(on ? 8 : 0), dp(on ? 8 : 0), dp(on ? 8 : 0), dp(on ? 8 : 0));
-    stage.setBackground(on ? box(0xff000000, 0xff333333, 32) : null);
+    l.setMargins(dp(20), dp(14), dp(20), dp(14));
+    stage.setLayoutParams(l); stage.setPadding(dp(8), dp(8), dp(8), dp(8)); stage.setBackground(box(0xff000000, 0xff333333, 32));
   }
   LinearLayout pair() { LinearLayout r = new LinearLayout(this); panel.addView(r); return r; }
   void tile(LinearLayout row, String s, boolean primary, Runnable r) {
@@ -120,15 +204,14 @@ public class Main extends Activity {
   }
   void chip(TextView t, boolean on) { t.setBackground(box(on ? 0xffffffff : 0xff111111, on ? 0 : 0xff2a2a2a, 30)); t.setTextColor(on ? 0xff000000 : 0xffffffff); }
   void help() {
-    String[] titles = {"Butonul de pe Shard", "Prima conectare", "Fețe și stări", "Muzică", "Ceas de birou", "Wi-Fi", "Probleme"};
+    String[] titles = {"Conectare", "Butonul de pe Shard", "Player și notificări", "LED și lanternă", "Vreme și oră", "Wi-Fi"};
     String[] body = {
-      "Este butonul BOOT.\n\n• Apăsare scurtă: următorul\n• Ținut apăsat (1 secundă): alege / confirmă\n• Două apăsări rapide: înapoi\n\nDe pe ceas, o apăsare scurtă deschide meniul.",
-      "1. Pe Shard: apasă scurt. Prima dată apare direct codul QR. Altfel, în meniu mergi la Pairing și ține apăsat.\n2. În aplicație: Scanează codul QR.\n3. Acceptă cererile Bluetooth ale telefonului.\n4. Când Shard cere confirmarea, ține apăsat butonul.\n\nData viitoare te conectezi cu Reconectează.",
-      "După conectare, alege o stare din rândul de sus (glisează lateral). Atinge fața ca să reacționeze.",
-      "Pornește o melodie pe telefon și lasă aplicația deschisă sau în fundal. Fața pune căștile singură.",
-      "Apasă „Ceas de birou” pentru ecran complet. Atinge ecranul ca să ieși. Cu „Ecran AOD” alegi între ceas și față.",
-      "Apasă Wi-Fi, așteaptă lista, alege rețeaua și scrie parola. Shard vede doar rețele de 2,4 GHz.",
-      "• Nu se conectează: ține telefonul aproape și repornește Shard.\n• Cod expirat: deschide din nou Pairing.\n• Tot nu merge: în setările Bluetooth ale telefonului uită „Shard”, apoi împerechează iar."};
+      "1. Pe Shard deschide Pairing.\n2. Scanează codul QR.\n3. Ține apăsat butonul de pe Shard.\nData viitoare se conectează singur.",
+      "Butonul BOOT:\n• scurt: următorul\n• ținut apăsat: alege\n• dublu: înapoi",
+      "Apasă Notificări și permite accesul. În player pe Shard: ținut apăsat = play/pauză, scurt = următoarea, dublu = meniu.\nFuncționează cât timp aplicația e deschisă sau în fundal.",
+      "Alege culoarea pe roată. Lanterna folosește aceeași culoare.",
+      "Ora se trimite automat de la telefon. Apasă Vreme și scrie orașul.",
+      "Apasă Wi-Fi, alege rețeaua (2,4 GHz) și scrie parola."};
     new AlertDialog.Builder(this).setTitle("Tutorial").setItems(titles, (d, i) ->
       new AlertDialog.Builder(this).setTitle(titles[i]).setMessage(body[i]).setPositiveButton("Înapoi", (x, y) -> help()).setNegativeButton("Închide", null).show()
     ).setNegativeButton("Închide", null).show();
@@ -151,15 +234,7 @@ public class Main extends Activity {
       }).addOnFailureListener(e -> say("Scanner: " + e.getMessage()));
   }
   void say(String s) { status.setText(s); }
-  void setAod(boolean on) {
-    face.aod = on;
-    for (int i = 0; i < root.getChildCount(); i++) if (root.getChildAt(i) != stage) root.getChildAt(i).setVisibility(on ? View.GONE : View.VISIBLE);
-    frame(!on);
-    if (on) getWindow().addFlags(128); else getWindow().clearFlags(128);
-    getWindow().getDecorView().setSystemUiVisibility(on ? 5894 : 0);
-  }
-  @Override public void onBackPressed() { if (face.aod) setAod(false); else super.onBackPressed(); }
-  @Override protected void onDestroy() { ui.removeCallbacksAndMessages(null); if (gatt != null) gatt.close(); super.onDestroy(); }
+  @Override protected void onDestroy() { live = null; ui.removeCallbacksAndMessages(null); if (gatt != null) gatt.close(); super.onDestroy(); }
 
   void connect(String address) {
     BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
@@ -173,7 +248,7 @@ public class Main extends Activity {
   final BluetoothGattCallback cb = new BluetoothGattCallback() {
     public void onConnectionStateChange(BluetoothGatt g, int s, int state) {
       if (state == BluetoothProfile.STATE_CONNECTED) g.requestMtu(247);
-      else ui.post(() -> { if (g == gatt) { ready = false; if (face.aod) setAod(false); if (shown) show(false); say("Deconectat"); } g.close(); });
+      else ui.post(() -> { if (g == gatt) { ready = false; if (shown) show(false); say("Deconectat"); } g.close(); });
     }
     public void onMtuChanged(BluetoothGatt g, int mtu, int s) { g.discoverServices(); }
     public void onServicesDiscovered(BluetoothGatt g, int s) {
@@ -212,7 +287,8 @@ public class Main extends Activity {
   }
   void pump() {
     if (writing || queue.isEmpty()) return;
-    cmd.setValue(queue.poll()); writing = gatt.writeCharacteristic(cmd);
+    cmd.setValue(queue.peek()); writing = gatt.writeCharacteristic(cmd);
+    if (writing) queue.poll(); else ui.postDelayed(this::pump, 250);
   }
   void hello() {
     an = new byte[16]; new SecureRandom().nextBytes(an);
@@ -232,14 +308,15 @@ public class Main extends Activity {
       case "auth.ok":
         if (Arrays.equals(unhex(m.getString("d")), hmac(unhex(sp.getString("key", "")), "SHARD-AUTH-DEV".getBytes(), dn, an))) online(); else say("Dispozitiv neverificat"); break;
       case "pair.err": case "auth.err": pin = null; say("Eroare: " + m.optString("c") + ". Scanează din nou QR."); break;
+      case "mctl": { String a = m.optString("a"); key(a.equals("next") ? KeyEvent.KEYCODE_MEDIA_NEXT : a.equals("prev") ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); break; }
       case "net": if (!nets.contains(m.getString("s"))) nets.add(m.getString("s")); break;
       case "scan.end": chooseWifi(); break;
       case "wifi": say(m.optBoolean("ok") ? "Shard e pe Wi-Fi: " + m.optString("ip") : "Wi-Fi: conectare eșuată"); break;
     }
   }
   void online() {
-    ready = true; wasMusic = false; show(true);
-    send("t", "time", "ts", System.currentTimeMillis() / 1000, "tz", TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000);
+    ready = true; lastMedia = ""; show(true);
+    sendTime(); send("t", "aod", "v", sp.getBoolean("faces", true) ? "eyes" : "clock"); send("t", "mood", "v", face.mood); weather();
   }
   void chooseWifi() {
     if (nets.isEmpty()) { say("Nicio rețea găsită"); return; }
