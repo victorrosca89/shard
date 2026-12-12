@@ -1801,7 +1801,7 @@ bool bleSend(const char* data, size_t len) {
   uint16_t mtu = blePeerMtu();
   if (mtu < 4 || len > (size_t)(mtu - 3)) return false;   // nu trimitem trunchiat
   gEvt->setValue((const uint8_t*)data, len);
-  gEvt->notify(true);  // NimBLE-Arduino 2.x: notify() returneaza void
+  gEvt->notify((const uint8_t*)data, len);  // NU notify(true): in NimBLE 2.x trimite un singur octet 0x01
   return true;
 }
 
