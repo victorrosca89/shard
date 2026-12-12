@@ -1,0 +1,12 @@
+SHARD OS firmware - compile fixes (tested with ESP32 Arduino core 4.0.0, board ESP32S3 Dev Module)
+
+1. 'mbedtls_md_hmac was not declared' -> removed in mbedtls 4 (ESP32 core 4.x).
+   HMAC-SHA256 is now implemented directly (verified vs RFC 4231 + OpenSSL).
+2. 'undefined reference to qrcode_getBufferSize / qrcode_initText / qrcode_getModule'
+   -> the ESP32 core ships its own qrcode.h that hides the ricmoo QRCode library.
+   A QR encoder is now embedded in the sketch: the QRCode library is NO LONGER needed.
+3. Removed deprecation warnings (neopixelWrite -> rgbLedWrite, NimBLE 2.x svc->start()).
+
+Required libraries: Adafruit SSD1306, Adafruit GFX, ArduinoJson 7, NimBLE-Arduino 2.x
+Flash use is ~95% of the default 1.3MB app partition. If it grows, pick
+Tools > Partition Scheme > "Huge APP (3MB No OTA)".
