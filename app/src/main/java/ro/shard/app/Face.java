@@ -7,6 +7,7 @@ public class Face extends View {
   public interface Look { void on(int x, int y, boolean blink); }
   public Look look;
   public boolean music;
+  public int bed = -1;
   public String mood = "normal";
   private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Random r = new Random();
@@ -23,10 +24,19 @@ public class Face extends View {
       if (look != null) look.on((int) tx, (int) ty, blink);
     }
     float e = 1 - (float) Math.exp(-dt / 70); gx += (tx - gx) * e; gy += (ty - gy) * e;
-    c.drawColor(Color.BLACK);
+    c.drawColor(Color.BLACK); c.save();
     float k = Math.min(getWidth() / 136f, getHeight() / 74f);
     c.translate(getWidth() / 2f, getHeight() / 2f); c.scale(k, k); c.translate(-64, -32);
-    boolean sleepy = !music && mood.equals("sleepy");
+    java.util.Calendar now = java.util.Calendar.getInstance();
+    int min = now.get(11) * 60 + now.get(12);
+    boolean night = bed >= 0 && (min - bed + 1440) % 1440 < 10;
+    if (night && t % 7000 > 5000) {
+      c.restore(); c.save(); c.translate(getWidth() / 2f, getHeight() / 2f); c.scale(k, k);
+      fill(Color.WHITE); p.setTextSize(36); p.setTextAlign(Paint.Align.CENTER);
+      c.drawText(String.format(java.util.Locale.US, "%02d:%02d", min / 60, min % 60), 0, 13 + (float) (60 * Math.exp(-(t % 7000 - 5000) / 140.0)), p);
+      p.setTextAlign(Paint.Align.LEFT); c.restore(); postInvalidateOnAnimation(); return;
+    }
+    boolean sleepy = night || !music && mood.equals("sleepy");
     float open = t - blinkAt < 180 ? Math.abs(t - blinkAt - 90) / 90f : 1;
     float w = 28, h = 26, lid = 0, cheek = 0, mw = 9;
     if (mood.equals("happy")) { h = 22; cheek = .62f; mw = 15; }
@@ -53,6 +63,6 @@ public class Face extends View {
       c.drawCircle(x, y, 2.4f, p); c.drawRect(x + 1.2f, y - 10, x + 2.6f, y, p); c.drawRect(x + 1.2f, y - 10, x + 7, y - 7.5f, p);
     }
     if (sleepy) { fill(Color.WHITE); for (int i = 0; i < 3; i++) { float q = ((t + i * 1500) % 4500) / 4500f; p.setAlpha((int) (255 * Math.sin(q * Math.PI))); p.setTextSize(6 + 7 * q); c.drawText("z", 104 + 14 * q, 40 - 38 * q, p); } }
-    postInvalidateOnAnimation();
+    c.restore(); postInvalidateOnAnimation();
   }
 }

@@ -26,30 +26,15 @@ public class Main extends Activity {
     face.setOnClickListener(v -> send("t", "poke"));
     getWindow().setStatusBarColor(0xff000000); getWindow().setNavigationBarColor(0xff000000);
     show(false);
-    if (!sp.getBoolean("seen2", false)) { help(); sp.edit().putBoolean("seen2", true).apply(); }
     if (allowed()) connect(sp.getString("mac", null));
     ui.post(new Runnable() { public void run() { tick(); ui.postDelayed(this, 1000); } });
   }
   void tick() {
-    AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-    String title = "", artist = ""; long pos = 0, dur = 0; boolean playing = am.isMusicActive();
-    try {  // merge doar daca accesul la notificari este permis
-      for (android.media.session.MediaController c : ((MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE)).getActiveSessions(new ComponentName(this, Notes.class))) {
-        MediaMetadata md = c.getMetadata(); PlaybackState st = c.getPlaybackState();
-        if (md == null) continue;
-        title = clean(md.getString(MediaMetadata.METADATA_KEY_TITLE), 36); artist = clean(md.getString(MediaMetadata.METADATA_KEY_ARTIST), 22);
-        dur = Math.max(0, md.getLong(MediaMetadata.METADATA_KEY_DURATION) / 1000);
-        if (st != null) pos = Math.max(0, st.getPosition() / 1000);
-        break;
-      }
-    } catch (SecurityException ignored) { }
-    face.music = playing;
-    String now = title + artist + playing;
+    boolean playing = ((AudioManager) getSystemService(AUDIO_SERVICE)).isMusicActive();
+    face.music = playing; face.bed = sp.getInt("bed", -1);
     ticks++;
     if (!ready) return;
-    if (!now.equals(lastMedia) || (playing && ticks % 10 == 0)) {
-      lastMedia = now; send("t", "media", "title", title.isEmpty() ? "Muzica" : title, "artist", artist, "playing", playing, "pos", pos, "dur", dur);
-    }
+    if (!lastMedia.equals("" + playing)) { lastMedia = "" + playing; send("t", "media", "title", "Muzica", "playing", playing); }
     if (ticks % 600 == 0) sendTime();
     if (ticks % 1800 == 0) weather();
   }
@@ -57,13 +42,6 @@ public class Main extends Activity {
     if (s == null) return "";
     s = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("[^\\x20-\\x7e]", "");
     return s.length() > max ? s.substring(0, max) : s;
-  }
-  void note(String app, String title, String text) {
-    ui.post(() -> {
-      String all = app + title + text; long t = SystemClock.uptimeMillis();
-      if (all.equals(lastNote) && t - lastNoteAt < 10000) return;
-      lastNote = all; lastNoteAt = t; send("t", "notif", "app", clean(app, 11), "title", clean(title, 28), "text", clean(text, 60));
-    });
   }
   void sendTime() { send("t", "time", "ts", System.currentTimeMillis() / 1000, "tz", TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000); }
   static JSONObject get(String url) throws Exception {
@@ -107,11 +85,6 @@ public class Main extends Activity {
     });
     new AlertDialog.Builder(this).setTitle("Culoare LED și lanternă").setView(l).setPositiveButton("Gata", null).setNegativeButton("Stinge LED", (d, w) -> led(false, true)).show();
   }
-  void notifAccess() {
-    new AlertDialog.Builder(this).setTitle("Notificări și player").setMessage("Activează „Shard” în lista următoare. Dacă apare blocat: Setări → Aplicații → Shard → ⋮ → Permite setările restricționate, apoi încearcă din nou.")
-      .setPositiveButton("Deschide lista", (d, w) -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
-      .setNegativeButton("Info aplicație", (d, w) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())))).show();
-  }
   void key(int code) {
     AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
     am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code)); am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
@@ -137,28 +110,18 @@ public class Main extends Activity {
   void show(boolean connected) {
     shown = connected;
     if (face.getParent() != null) ((ViewGroup) face.getParent()).removeView(face);
-    root = new LinearLayout(this); root.setOrientation(1);
-    root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xff000000, 0xff000000, 0xff151515}));
-    TextView title = text(root, "SHARD", 26, 0xffffffff, 18);
+    root = new LinearLayout(this); root.setOrientation(1); root.setBackgroundColor(0xff000000);
+    TextView title = text(root, "SHARD", 22, 0xffffffff, 16);
     title.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL)); title.setLetterSpacing(.6f);
-    status = text(root, connected ? "\u25CF  Conectat" : "\u25CB  Neconectat", 12, 0xffbbbbbb, 8);
-    status.setBackground(box(0xff101010, 0xff262626, 30)); status.setPadding(dp(16), dp(7), dp(16), dp(7));
-    LinearLayout.LayoutParams sl = (LinearLayout.LayoutParams) status.getLayoutParams(); sl.width = -2; sl.gravity = Gravity.CENTER_HORIZONTAL;
+    status = text(root, connected ? "\u25CF" : "\u25CB", 11, 0xff999999, 4);
     stage = new FrameLayout(this); stage.addView(face); frame();
     root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
-    panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(20), 0, dp(20), dp(20));
-    ScrollView sv = new ScrollView(this); sv.addView(panel);
-    root.addView(sv, new LinearLayout.LayoutParams(-1, connected ? 0 : -2, connected ? 1.5f : 0));
+    panel = new LinearLayout(this); panel.setOrientation(1); panel.setPadding(dp(14), 0, dp(14), dp(16));
+    root.addView(panel);
     if (!connected) {
-      text(panel, "Bun venit.", 30, 0xffffffff, 0).setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-      String[] steps = {"Pe Shard deschide Pairing", "Scanează codul de pe ecran", "Ține apăsat butonul de pe Shard"};
-      for (int n = 0; n < 3; n++) {
-        TextView t = text(panel, (n + 1) + "     " + steps[n], 14, 0xffcccccc, 8);
-        t.setGravity(Gravity.START); t.setPadding(dp(18), dp(13), dp(18), dp(13)); t.setBackground(box(0xff0c0c0c, 0xff202020, 16));
-      }
-      tap(panel, "Scanează codul QR", true, this::scan);
-      if (sp.contains("mac")) tap(panel, "Reconectează", false, () -> { if (allowed()) connect(sp.getString("mac", null)); });
-      tap(panel, "Cum se folosește?", false, this::help);
+      LinearLayout a = pair();
+      tile(a, "Scanează", R.drawable.ic_qr, true, this::scan);
+      if (sp.contains("mac")) tile(a, "Reconectează", R.drawable.ic_refresh, false, () -> { if (allowed()) connect(sp.getString("mac", null)); });
     } else {
       HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
       LinearLayout row = new LinearLayout(this); hs.addView(row); panel.addView(hs);
@@ -170,25 +133,25 @@ public class Main extends Activity {
           face.mood = ids[n]; sp.edit().putString("mood", ids[n]).apply(); send("t", "mood", "v", ids[n]);
           for (int j = 0; j < chips.length; j++) chip(chips[j], j == n);
         });
-        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-2, -2); l.rightMargin = dp(8); chips[i].setLayoutParams(l);
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-2, -2); l.rightMargin = dp(6); chips[i].setLayoutParams(l);
         chip(chips[i], ids[i].equals(face.mood));
       }
-      LinearLayout a = pair(), b = pair(), c = pair(), d = pair();
-      tile(a, "\u266B\nPlayer pe Shard", true, () -> send("t", "player"));
-      tile(a, "\u25C9\nCuloare LED", false, this::colors);
-      tile(b, "\u2600\nLanternă", false, () -> send("t", "flash", "on", flash = !flash));
-      tile(b, "\u2301\nWi-Fi", false, () -> { nets.clear(); say("Caut rețele..."); send("t", "scan"); });
-      tile(c, "\u2709\nNotificări", false, this::notifAccess);
-      tile(c, "\u2601\nVreme", false, this::askCity);
-      tile(d, "\u25D0\nEcran: " + (sp.getBoolean("faces", true) ? "Față" : "Ceas"), false, () -> {
+      LinearLayout a = pair(), b = pair(), c = pair();
+      int bed = sp.getInt("bed", -1);
+      tile(a, "Muzică", R.drawable.ic_music, false, () -> send("t", "player"));
+      tile(a, "Culoare", R.drawable.ic_droplet, false, this::colors);
+      tile(a, "Lanternă", R.drawable.ic_zap, false, () -> send("t", "flash", "on", flash = !flash));
+      tile(b, bed < 0 ? "Somn" : String.format(Locale.US, "%02d:%02d", bed / 60, bed % 60), R.drawable.ic_moon, bed >= 0, this::sleep);
+      tile(b, "Wi-Fi", R.drawable.ic_wifi, false, () -> { nets.clear(); chooseWifi(); send("t", "scan"); });
+      tile(b, "Vreme", R.drawable.ic_cloud, false, this::askCity);
+      tile(c, sp.getBoolean("faces", true) ? "Față" : "Ceas", R.drawable.ic_monitor, false, () -> {
         boolean f = !sp.getBoolean("faces", true); sp.edit().putBoolean("faces", f).apply(); send("t", "aod", "v", f ? "eyes" : "clock"); show(true);
       });
-      tile(d, "?\nTutorial", false, this::help);
-      text(panel, "Uită acest Shard", 13, 0xff777777, 18).setOnClickListener(v -> { send("t", "unpair"); sp.edit().remove("mac").remove("id").remove("key").apply(); ready = false; show(false); });
+      tile(c, "Elimină", R.drawable.ic_trash, false, () -> { send("t", "unpair"); sp.edit().remove("mac").remove("id").remove("key").apply(); ready = false; show(false); });
     }
     for (int i = 0; i < panel.getChildCount(); i++) {
-      View v = panel.getChildAt(i); v.setAlpha(0); v.setTranslationY(dp(24));
-      v.animate().alpha(1).translationY(0).setStartDelay(60L * i).setDuration(420);
+      View v = panel.getChildAt(i); v.setAlpha(0); v.setTranslationY(dp(28));
+      v.animate().alpha(1).translationY(0).setStartDelay(90L * i).setDuration(600).setInterpolator(new android.view.animation.DecelerateInterpolator(2));
     }
     setContentView(root);
   }
@@ -198,24 +161,25 @@ public class Main extends Activity {
     stage.setLayoutParams(l); stage.setPadding(dp(8), dp(8), dp(8), dp(8)); stage.setBackground(box(0xff000000, 0xff333333, 32));
   }
   LinearLayout pair() { LinearLayout r = new LinearLayout(this); panel.addView(r); return r; }
-  void tile(LinearLayout row, String s, boolean primary, Runnable r) {
-    TextView t = tap(row, s, primary, r);
-    LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, dp(92), 1); l.setMargins(dp(5), dp(10), dp(5), 0); t.setLayoutParams(l);
+  void tile(LinearLayout row, String label, int icon, boolean primary, Runnable r) {
+    TextView t = tap(row, label, primary, r);
+    android.graphics.drawable.Drawable d = getDrawable(icon).mutate(); d.setTint(primary ? 0xff000000 : 0xffffffff); d.setBounds(0, 0, dp(28), dp(28));
+    t.setCompoundDrawables(null, d, null, null); t.setCompoundDrawablePadding(dp(6)); t.setTextSize(13); t.setPadding(0, dp(14), 0, dp(12));
+    LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1); l.setMargins(dp(4), dp(8), dp(4), 0); t.setLayoutParams(l);
+    t.setOnTouchListener((v, e) -> {
+      float z = e.getAction() == MotionEvent.ACTION_DOWN ? .94f : 1;
+      if (e.getAction() != MotionEvent.ACTION_MOVE) v.animate().scaleX(z).scaleY(z).setDuration(180);
+      return false;
+    });
+  }
+  ArrayAdapter<String> netList;
+  void sleep() {
+    int bed = sp.getInt("bed", 22 * 60);
+    TimePickerDialog d = new TimePickerDialog(this, (v, h, m) -> { sp.edit().putInt("bed", h * 60 + m).apply(); send("t", "bed", "on", true, "h", h, "m", m); show(true); }, bed / 60, bed % 60, true);
+    d.setButton(DialogInterface.BUTTON_NEUTRAL, "Oprit", (x, y) -> { sp.edit().remove("bed").apply(); send("t", "bed", "on", false); show(true); });
+    d.show();
   }
   void chip(TextView t, boolean on) { t.setBackground(box(on ? 0xffffffff : 0xff111111, on ? 0 : 0xff2a2a2a, 30)); t.setTextColor(on ? 0xff000000 : 0xffffffff); }
-  void help() {
-    String[] titles = {"Conectare", "Butonul de pe Shard", "Player și notificări", "LED și lanternă", "Vreme și oră", "Wi-Fi"};
-    String[] body = {
-      "1. Pe Shard deschide Pairing.\n2. Scanează codul QR.\n3. Ține apăsat butonul de pe Shard.\nData viitoare se conectează singur.",
-      "Butonul BOOT:\n• scurt: următorul\n• ținut apăsat: alege\n• dublu: înapoi",
-      "Apasă Notificări și permite accesul. În player pe Shard: ținut apăsat = play/pauză, scurt = următoarea, dublu = meniu.\nFuncționează cât timp aplicația e deschisă sau în fundal.",
-      "Alege culoarea pe roată. Lanterna folosește aceeași culoare.",
-      "Ora se trimite automat de la telefon. Apasă Vreme și scrie orașul.",
-      "Apasă Wi-Fi, alege rețeaua (2,4 GHz) și scrie parola."};
-    new AlertDialog.Builder(this).setTitle("Tutorial").setItems(titles, (d, i) ->
-      new AlertDialog.Builder(this).setTitle(titles[i]).setMessage(body[i]).setPositiveButton("Înapoi", (x, y) -> help()).setNegativeButton("Închide", null).show()
-    ).setNegativeButton("Închide", null).show();
-  }
   boolean allowed() {
     if (Build.VERSION.SDK_INT < 31 || checkSelfPermission("android.permission.BLUETOOTH_CONNECT") == PackageManager.PERMISSION_GRANTED) return true;
     requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"}, 1); return false;
@@ -309,21 +273,21 @@ public class Main extends Activity {
         if (Arrays.equals(unhex(m.getString("d")), hmac(unhex(sp.getString("key", "")), "SHARD-AUTH-DEV".getBytes(), dn, an))) online(); else say("Dispozitiv neverificat"); break;
       case "pair.err": case "auth.err": pin = null; say("Eroare: " + m.optString("c") + ". Scanează din nou QR."); break;
       case "mctl": { String a = m.optString("a"); key(a.equals("next") ? KeyEvent.KEYCODE_MEDIA_NEXT : a.equals("prev") ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); break; }
-      case "net": if (!nets.contains(m.getString("s"))) nets.add(m.getString("s")); break;
-      case "scan.end": chooseWifi(); break;
+      case "net": if (!m.getString("s").isEmpty() && !nets.contains(m.getString("s"))) { nets.add(m.getString("s")); if (netList != null) netList.notifyDataSetChanged(); } break;
       case "wifi": say(m.optBoolean("ok") ? "Shard e pe Wi-Fi: " + m.optString("ip") : "Wi-Fi: conectare eșuată"); break;
     }
   }
   void online() {
     ready = true; lastMedia = ""; show(true);
-    sendTime(); send("t", "aod", "v", sp.getBoolean("faces", true) ? "eyes" : "clock"); send("t", "mood", "v", face.mood); weather();
+    sendTime(); int bd = sp.getInt("bed", -1); if (bd >= 0) send("t", "bed", "on", true, "h", bd / 60, "m", bd % 60); send("t", "aod", "v", sp.getBoolean("faces", true) ? "eyes" : "clock"); send("t", "mood", "v", face.mood); weather();
   }
   void chooseWifi() {
-    if (nets.isEmpty()) { say("Nicio rețea găsită"); return; }
-    new AlertDialog.Builder(this).setTitle("Alege rețeaua").setItems(nets.toArray(new String[0]), (d, i) -> {
+    netList = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, nets);
+    new AlertDialog.Builder(this).setTitle("Wi-Fi").setAdapter(netList, (d, i) -> {
+      String name = nets.get(i);
       EditText pass = new EditText(this); pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-      new AlertDialog.Builder(this).setTitle(nets.get(i)).setMessage("Parola").setView(pass)
-        .setPositiveButton("Conectează", (x, y) -> { say("Shard se conectează..."); send("t", "wifi", "s", nets.get(i), "p", pass.getText().toString()); }).show();
+      new AlertDialog.Builder(this).setTitle(name).setView(pass)
+        .setPositiveButton("OK", (x, y) -> send("t", "wifi", "s", name, "p", pass.getText().toString())).show();
     }).show();
   }
   static byte[] hmac(byte[] k, byte[]... parts) throws Exception {

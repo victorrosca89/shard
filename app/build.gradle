@@ -4,7 +4,7 @@ android {
   buildTypes { release { signingConfig signingConfigs.release } }
   lint { checkReleaseBuilds false }
   namespace 'ro.shard.app'; compileSdk 34
-  defaultConfig { applicationId 'ro.shard.app'; minSdk 26; targetSdk 34; versionCode 20; versionName '2.0' }
+  defaultConfig { applicationId 'ro.shard.app'; minSdk 26; targetSdk 34; versionCode 30; versionName '3.0' }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies { implementation 'com.google.android.gms:play-services-code-scanner:16.1.0' }
