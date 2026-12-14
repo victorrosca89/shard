@@ -277,6 +277,27 @@ public class Main extends Activity {
       case "wifi": say(m.optBoolean("ok") ? "Shard e pe Wi-Fi: " + m.optString("ip") : "Wi-Fi: conectare eșuată"); break;
     }
   }
+
+  /**
+   * Forward a notification/note to the paired Shard device.
+   * Duplicate notifications are throttled to avoid flooding the BLE queue.
+   */
+  void note(String app, String title, String text) {
+    if (!ready || gatt == null || cmd == null) return;
+
+    String safeApp = clean(app, 40);
+    String safeTitle = clean(title, 100);
+    String safeText = clean(text, 240);
+    String fingerprint = safeApp + "|" + safeTitle + "|" + safeText;
+    long now = SystemClock.elapsedRealtime();
+
+    if (fingerprint.equals(lastNote) && now - lastNoteAt < 2000) return;
+    lastNote = fingerprint;
+    lastNoteAt = now;
+
+    send("t", "note", "app", safeApp, "title", safeTitle, "text", safeText);
+  }
+
   void online() {
     ready = true; lastMedia = ""; show(true);
     sendTime(); int bd = sp.getInt("bed", -1); if (bd >= 0) send("t", "bed", "on", true, "h", bd / 60, "m", bd % 60); send("t", "aod", "v", sp.getBoolean("faces", true) ? "eyes" : "clock"); send("t", "mood", "v", face.mood); weather();
